@@ -45,7 +45,7 @@ Name-only is just "Name" with no other fields shown and invented fakes on.
 
 ## Marking parts
 
-Each fake card has one or more wrong parts (first name, last name, subteam, pronouns, year). Tap **Fake** on a card. Then tap the wrong fields directly (a name, or a row such as subteam or year). **Whole card** marks every field, for an invented card. A card is only right when the marked parts exactly match the wrong ones. Partly-wrong cards are counted separately in the round result.
+Each fake card has one or more wrong parts (first name, last name, subteam, pronouns, year). Tap each wrong field directly (first name, last name, subteam, pronouns or year). One tap marks that field and flags the card. **Whole card** marks every field shown, for an invented card; it changes to **Clear** once anything is marked. A card is only right when the marked parts exactly match the wrong ones. Partly-wrong cards are counted separately in the round result.
 
 ## Options
 

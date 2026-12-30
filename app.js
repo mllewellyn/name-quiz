@@ -514,7 +514,7 @@ function buildRound(roster, s, avail) {
     return {
       type,
       checked: false,
-      cards: shuffle(cards).map((c) => ({ ...c, flagged: false, marked: [] })),
+      cards: shuffle(cards).map((c) => ({ ...c, marked: [] })),
     };
   }
   return null;
@@ -523,12 +523,13 @@ function buildRound(roster, s, avail) {
 // ---------- scoring ----------
 
 const sameSet = (a, b) => a.length === b.length && b.every((x) => a.includes(x));
+const isFlagged = (c) => (c.marked || []).length > 0;
 
 // Real card: right if left unflagged. Fake card: right only if flagged AND the marked
 // parts are exactly the wrong parts.
 function cardCorrect(c) {
-  if (!c.fake) return !c.flagged;
-  return c.flagged && sameSet(c.marked || [], c.bad || []);
+  if (!c.fake) return !isFlagged(c);
+  return isFlagged(c) && sameSet(c.marked || [], c.bad || []);
 }
 
 function scoreOf(rounds) {
@@ -542,8 +543,8 @@ function scoreOf(rounds) {
       if (c.fake) {
         out.fakes++;
         if (right) out.found++;
-        else if (c.flagged) out.wrongParts++;
-      } else if (c.flagged) out.falseAlarms++;
+        else if (isFlagged(c)) out.wrongParts++;
+      } else if (isFlagged(c)) out.falseAlarms++;
     }
     if (perfect) out.perfect++;
   }
@@ -555,7 +556,7 @@ const pctOf = (sc) => (sc.total ? Math.round((100 * sc.correct) / sc.total) : 0)
 // ---------- quiz state ----------
 
 let session = null;      // { id, startedAt, settings, rounds: [], finished }
-let activeRound = null;  // { type, checked, cards: [{ p, fake, how, bad, real, flagged, marked }] }
+let activeRound = null;  // { type, checked, cards: [{ p, fake, how, bad, real, marked }] }
 
 function startSession() {
   if (!availability(sessionRoster(vault.roster, settings), settings).types.length) return;
@@ -615,8 +616,8 @@ function explain(c) {
 
 function cardHTML(c, i, s, checked) {
   const marked = c.marked || [];
-  const flagged = c.flagged;
-  const interactive = !checked && flagged;   // wrong parts can be tapped
+  const flagged = isFlagged(c);
+  const interactive = !checked;
   const cls = ['student'];
   if (flagged) cls.push('flagged');
   if (checked) cls.push(cardCorrect(c) ? 'right' : 'wrong');
@@ -629,9 +630,8 @@ function cardHTML(c, i, s, checked) {
   const rows = FIELDS.filter((f) => s.fields[f.key] !== 'off')
     .map((f) => `<div class="row part${markCls(f.key)}" ${partAttrs(f.key)}><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}</dd></div>`)
     .join('');
-  const flagBtn = `<button type="button" class="flag-btn${flagged ? ' on' : ''}" data-action="toggle" data-i="${i}" aria-pressed="${flagged}" ${checked ? 'disabled' : ''}>Fake</button>`;
   const foot = interactive
-    ? `<div class="card-foot"><button type="button" class="link" data-action="whole" data-i="${i}">Whole card</button></div>`
+    ? `<div class="card-foot"><button type="button" class="link" data-action="whole" data-i="${i}">${flagged ? 'Clear' : 'Whole card'}</button></div>`
     : '';
 
   let verdict = '';
@@ -640,7 +640,7 @@ function cardHTML(c, i, s, checked) {
     verdict = `<div class="verdict"><strong>${ok ? '✓ Correct' : '✗ Wrong'}</strong> · ${c.fake ? 'FAKE' : 'real'}. ${esc(explain(c))}</div>`;
   }
   return `<div class="${cls.join(' ')}">
-      <div class="card-top"><div class="name">${namePart('first')} ${namePart('last')}</div>${flagBtn}</div>
+      <div class="name">${namePart('first')} ${namePart('last')}</div>
       <dl>${rows}</dl>${foot}${verdict}
     </div>`;
 }
@@ -696,14 +696,14 @@ function renderQuiz() {
   }
 
   const checked = activeRound.checked;
-  if (!checked) html += '<p class="hint">Mark each fake with <strong>Fake</strong>, then tap its wrong parts.</p>';
+  if (!checked) html += '<p class="hint">Tap each wrong field on a fake card. Leave real cards alone.</p>';
   html += `<div class="cards">${activeRound.cards.map((c, i) => cardHTML(c, i, s, checked)).join('')}</div>`;
 
   if (checked) {
     const cards = activeRound.cards;
-    const missed = cards.filter((c) => c.fake && !c.flagged).length;
-    const partial = cards.filter((c) => c.fake && c.flagged && !cardCorrect(c)).length;
-    const falseAlarms = cards.filter((c) => !c.fake && c.flagged).length;
+    const missed = cards.filter((c) => c.fake && !isFlagged(c)).length;
+    const partial = cards.filter((c) => c.fake && isFlagged(c) && !cardCorrect(c)).length;
+    const falseAlarms = cards.filter((c) => !c.fake && isFlagged(c)).length;
     const ok = cards.every(cardCorrect);
     const bits = [];
     if (missed) bits.push(`${missed} fake${missed === 1 ? '' : 's'} missed`);
@@ -736,17 +736,9 @@ $('quiz-body').addEventListener('click', (e) => {
   if (!el) return;
   if (el.dataset.goto) return showView(el.dataset.goto);
   switch (el.dataset.action) {
-    case 'toggle': {
-      if (!activeRound || activeRound.checked) return;
-      const c = activeRound.cards[Number(el.dataset.i)];
-      c.flagged = !c.flagged;
-      if (!c.flagged) c.marked = [];
-      break;
-    }
     case 'part': {
       if (!activeRound || activeRound.checked) return;
       const c = activeRound.cards[Number(el.dataset.i)];
-      if (!c.flagged) return;
       const k = el.dataset.part;
       c.marked = c.marked.includes(k) ? c.marked.filter((x) => x !== k) : [...c.marked, k];
       break;
@@ -754,9 +746,7 @@ $('quiz-body').addEventListener('click', (e) => {
     case 'whole': {
       if (!activeRound || activeRound.checked) return;
       const c = activeRound.cards[Number(el.dataset.i)];
-      if (!c.flagged) return;
-      const parts = visibleParts(session.settings);
-      c.marked = sameSet(c.marked, parts) ? [] : [...parts];
+      c.marked = isFlagged(c) ? [] : visibleParts(session.settings);
       break;
     }
     case 'check': checkRound(); return;
