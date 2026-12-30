@@ -92,6 +92,7 @@ const DEFAULT_SETTINGS = {
   fields: { subteam: 'on', pronouns: 'off', year: 'off' }, // 'off' | 'on' | 'mix'
   roundTypes: { two_real: true, one_fake: true, two_fake: true },
   invented: true,
+  nameFakes: false,    // true: a fake may change the first or last name only
   subteamsAll: true,   // true: every subteam; false: only those in `subteams`
   subteams: [],
 };
@@ -108,6 +109,7 @@ function mergeSettings(raw) {
     if (typeof raw.roundTypes?.[k] === 'boolean') s.roundTypes[k] = raw.roundTypes[k];
   }
   if (typeof raw.invented === 'boolean') s.invented = raw.invented;
+  if (typeof raw.nameFakes === 'boolean') s.nameFakes = raw.nameFakes;
   if (typeof raw.subteamsAll === 'boolean') s.subteamsAll = raw.subteamsAll;
   if (Array.isArray(raw.subteams)) s.subteams = raw.subteams.filter((x) => typeof x === 'string');
   return s;
@@ -135,9 +137,10 @@ function summarize(s) {
     shown.length ? `Name + ${shown.join(', ')}` : 'Name only',
     types.length ? types.join(' / ') : 'no round types',
     s.invented ? 'invented fakes' : 'no invented fakes',
+    s.nameFakes ? 'partial names' : '',
     s.subteamsAll ? 'all subteams' : `subteams: ${s.subteams.join(', ') || 'none'}`,
     `${s.rounds} rounds`,
-  ].join(' · ');
+  ].filter(Boolean).join(' · ');
 }
 
 // ---------- encrypted vault (passkey) ----------
@@ -396,9 +399,12 @@ function sessionRoster(roster, s) {
 // Which round types and fake methods are possible with this roster and these settings.
 function availability(roster, s) {
   if (!roster.length) return { types: [], mixable: [] };
-  const mixable = FIELDS
-    .filter((f) => s.fields[f.key] === 'mix' && new Set(roster.map((r) => r[f.key])).size >= 2)
-    .map((f) => f.key);
+  const mixable = [
+    ...(s.nameFakes ? NAME_PARTS : []),
+    ...FIELDS
+      .filter((f) => s.fields[f.key] === 'mix' && new Set(roster.map((r) => r[f.key])).size >= 2)
+      .map((f) => f.key),
+  ];
   const canFake = s.invented || mixable.length > 0;
   const types = [];
   if (s.roundTypes.two_real && roster.length >= 2) types.push('two_real');
@@ -412,22 +418,46 @@ function yearRange(roster) {
   return [Math.min(...ys), Math.max(...ys)];
 }
 
-// Returns a fake card: { p, fake: true, how, field?, realValue? } or null if impossible.
+const NAME_PARTS = ['first', 'last'];
+
+// Parts of a card the player can see and mark: first name, last name, and each shown field.
+function visibleParts(s) {
+  return [...NAME_PARTS, ...FIELDS.filter((f) => s.fields[f.key] !== 'off').map((f) => f.key)];
+}
+
+function partLabel(key) {
+  if (key === 'first') return 'First name';
+  if (key === 'last') return 'Last name';
+  return fieldLabel(key);
+}
+
+function partText(key, p) {
+  return NAME_PARTS.includes(key) ? p[key] : fieldText(key, p[key]);
+}
+
+// Returns a fake card: { p, fake: true, how, bad: [wrong parts], real: { part: real value } }, or null.
 function makeFake(roster, s, avail, used) {
   const useMix = avail.mixable.length > 0 && (!s.invented || Math.random() < 0.5);
   if (useMix) {
+    const rosterNames = new Set(roster.map(nameKey));
     for (const src of shuffle(roster.filter((r) => !used.has(nameKey(r))))) {
-      const fields = avail.mixable.filter((k) => roster.some((o) => o[k] !== src[k]));
-      if (!fields.length) continue;
-      const field = pick(fields);
-      const others = roster.filter((o) => o[field] !== src[field]).map((o) => o[field]);
-      return {
-        p: { ...src, [field]: pick(others) },
-        fake: true,
-        how: 'mixed',
-        field,
-        realValue: src[field],
-      };
+      const feasible = avail.mixable.filter((k) => NAME_PARTS.includes(k) || roster.some((o) => o[k] !== src[k]));
+      if (!feasible.length) continue;
+      const count = Math.min(feasible.length, Math.random() < 0.5 ? 1 : 2);
+      const bad = shuffle(feasible).slice(0, count);
+      const p = { ...src };
+      const real = {};
+      for (const k of bad) {
+        real[k] = src[k];
+        if (NAME_PARTS.includes(k)) {
+          p[k] = pick((k === 'first' ? FIRST_POOL : LAST_POOL).filter((v) => v !== src[k]));
+        } else {
+          p[k] = pick(roster.filter((o) => o[k] !== src[k]).map((o) => o[k]));
+        }
+      }
+      // A changed name must not be a real student's name.
+      if (bad.some((k) => NAME_PARTS.includes(k)) && (rosterNames.has(nameKey(p)) || used.has(nameKey(p)))) continue;
+      return { p, fake: true, how: 'mixed', bad, real };
     }
     if (!s.invented) return null;
   }
@@ -454,6 +484,8 @@ function makeFake(roster, s, avail, used) {
     },
     fake: true,
     how: 'invented',
+    bad: visibleParts(s),   // the whole card is fake
+    real: {},
   };
 }
 
@@ -487,7 +519,7 @@ function buildRound(roster, s, avail) {
     return {
       type,
       checked: false,
-      cards: shuffle(cards).map((c) => ({ ...c, flagged: false })),
+      cards: shuffle(cards).map((c) => ({ ...c, flagged: false, marked: [] })),
     };
   }
   return null;
@@ -495,16 +527,28 @@ function buildRound(roster, s, avail) {
 
 // ---------- scoring ----------
 
+const sameSet = (a, b) => a.length === b.length && b.every((x) => a.includes(x));
+
+// Real card: right if left unflagged. Fake card: right only if flagged AND the marked
+// parts are exactly the wrong parts.
+function cardCorrect(c) {
+  if (!c.fake) return !c.flagged;
+  return c.flagged && sameSet(c.marked || [], c.bad || []);
+}
+
 function scoreOf(rounds) {
-  const out = { total: 0, correct: 0, fakes: 0, found: 0, falseAlarms: 0, perfect: 0 };
+  const out = { total: 0, correct: 0, fakes: 0, found: 0, falseAlarms: 0, wrongParts: 0, perfect: 0 };
   for (const r of rounds) {
     let perfect = true;
     for (const c of r.cards) {
       out.total++;
-      const right = c.flagged === c.fake;
+      const right = cardCorrect(c);
       if (right) out.correct++; else perfect = false;
-      if (c.fake) { out.fakes++; if (c.flagged) out.found++; }
-      else if (c.flagged) out.falseAlarms++;
+      if (c.fake) {
+        out.fakes++;
+        if (right) out.found++;
+        else if (c.flagged) out.wrongParts++;
+      } else if (c.flagged) out.falseAlarms++;
     }
     if (perfect) out.perfect++;
   }
@@ -516,7 +560,7 @@ const pctOf = (sc) => (sc.total ? Math.round((100 * sc.correct) / sc.total) : 0)
 // ---------- quiz state ----------
 
 let session = null;      // { id, startedAt, settings, rounds: [], finished }
-let activeRound = null;  // { type, checked, cards: [{ p, fake, how, field, realValue, flagged }] }
+let activeRound = null;  // { type, checked, cards: [{ p, fake, how, bad, real, flagged, marked }] }
 
 function startSession() {
   if (!availability(sessionRoster(vault.roster, settings), settings).types.length) return;
@@ -568,30 +612,46 @@ function endSession() {
 
 function explain(c) {
   if (!c.fake) return 'On the roster.';
-  if (c.how === 'invented') return 'Name is not on the roster.';
-  return `${fieldLabel(c.field)} shows "${fieldText(c.field, c.p[c.field])}", but the real value is "${fieldText(c.field, c.realValue)}".`;
+  if (c.how === 'invented') return 'Whole card is invented: name not on the roster.';
+  return 'Wrong part(s): ' + c.bad
+    .map((k) => `${partLabel(k)} is "${partText(k, c.p)}", real is "${partText(k, c.real)}"`)
+    .join('; ') + '.';
 }
 
 function cardHTML(c, i, s, checked) {
+  const parts = visibleParts(s);
+  const marked = c.marked || [];
   const cls = ['student'];
   if (c.flagged) cls.push('flagged');
-  if (checked) cls.push(c.flagged === c.fake ? 'right' : 'wrong');
+  if (checked) cls.push(cardCorrect(c) ? 'right' : 'wrong');
 
   const rows = FIELDS.filter((f) => s.fields[f.key] !== 'off')
     .map((f) => `<div class="row"><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}</dd></div>`)
     .join('');
   const tag = !checked && c.flagged ? '<span class="tag">Marked fake</span>' : '';
 
+  let partsHTML = '';
+  if (!checked && c.flagged) {
+    const allOn = sameSet(marked, parts);
+    partsHTML = `<div class="parts">
+        <p class="hint">Which parts are fake?</p>
+        <div class="chips">${parts.map((k) => {
+          const on = marked.includes(k);
+          return `<button type="button" class="chip${on ? ' on' : ''}" data-action="part" data-i="${i}" data-part="${k}" aria-pressed="${on}">${esc(partLabel(k))}</button>`;
+        }).join('')}<button type="button" class="chip whole${allOn ? ' on' : ''}" data-action="whole" data-i="${i}" aria-pressed="${allOn}">Whole card</button></div>
+      </div>`;
+  }
+
   let verdict = '';
   if (checked) {
-    const ok = c.flagged === c.fake;
+    const ok = cardCorrect(c);
     verdict = `<div class="verdict"><strong>${ok ? '✓ Correct' : '✗ Wrong'}</strong> · ${c.fake ? 'FAKE' : 'real'}. ${esc(explain(c))}</div>`;
   }
-  const action = checked ? 'disabled' : `data-action="toggle" data-i="${i}"`;
-  return `<button type="button" class="${cls.join(' ')}" ${action} aria-pressed="${c.flagged}">
+  const face = `<button type="button" class="face" ${checked ? 'disabled' : `data-action="toggle" data-i="${i}"`} aria-pressed="${c.flagged}">
       <div class="name">${esc(fullName(c.p))}</div>${tag}
-      <dl>${rows}</dl>${verdict}
+      <dl>${rows}</dl>
     </button>`;
+  return `<div class="${cls.join(' ')}">${face}${partsHTML}${verdict}</div>`;
 }
 
 function summaryHTML() {
@@ -649,11 +709,16 @@ function renderQuiz() {
   html += `<div class="cards">${activeRound.cards.map((c, i) => cardHTML(c, i, s, checked)).join('')}</div>`;
 
   if (checked) {
-    const missed = activeRound.cards.filter((c) => c.fake && !c.flagged).length;
-    const falseAlarms = activeRound.cards.filter((c) => !c.fake && c.flagged).length;
-    const ok = missed === 0 && falseAlarms === 0;
-    html += `<p class="result ${ok ? 'good' : 'bad'}">${ok ? 'Round correct!'
-      : `${missed} fake${missed === 1 ? '' : 's'} missed · ${falseAlarms} false alarm${falseAlarms === 1 ? '' : 's'}`}</p>`;
+    const cards = activeRound.cards;
+    const missed = cards.filter((c) => c.fake && !c.flagged).length;
+    const partial = cards.filter((c) => c.fake && c.flagged && !cardCorrect(c)).length;
+    const falseAlarms = cards.filter((c) => !c.fake && c.flagged).length;
+    const ok = cards.every(cardCorrect);
+    const bits = [];
+    if (missed) bits.push(`${missed} fake${missed === 1 ? '' : 's'} missed`);
+    if (partial) bits.push(`${partial} with wrong parts`);
+    if (falseAlarms) bits.push(`${falseAlarms} false alarm${falseAlarms === 1 ? '' : 's'}`);
+    html += `<p class="result ${ok ? 'good' : 'bad'}">${ok ? 'Round correct!' : bits.join(' · ')}</p>`;
   }
 
   html += '<div class="actions">';
@@ -677,6 +742,23 @@ $('quiz-body').addEventListener('click', (e) => {
       if (!activeRound || activeRound.checked) return;
       const c = activeRound.cards[Number(el.dataset.i)];
       c.flagged = !c.flagged;
+      if (!c.flagged) c.marked = [];
+      break;
+    }
+    case 'part': {
+      if (!activeRound || activeRound.checked) return;
+      const c = activeRound.cards[Number(el.dataset.i)];
+      if (!c.flagged) return;
+      const k = el.dataset.part;
+      c.marked = c.marked.includes(k) ? c.marked.filter((x) => x !== k) : [...c.marked, k];
+      break;
+    }
+    case 'whole': {
+      if (!activeRound || activeRound.checked) return;
+      const c = activeRound.cards[Number(el.dataset.i)];
+      if (!c.flagged) return;
+      const parts = visibleParts(session.settings);
+      c.marked = sameSet(c.marked, parts) ? [] : [...parts];
       break;
     }
     case 'check': checkRound(); return;
@@ -802,6 +884,7 @@ function renderSettings() {
   for (const f of FIELDS) $(`set-f-${f.key}`).value = settings.fields[f.key];
   for (const k of Object.keys(ROUND_LABELS)) $(`set-rt-${k}`).checked = settings.roundTypes[k];
   $('set-invented').checked = settings.invented;
+  $('set-namefakes').checked = settings.nameFakes;
   renderSubteams();
   renderAvailable();
 }
@@ -814,6 +897,7 @@ $('settings-form').addEventListener('change', () => {
     fields: {},
     roundTypes: {},
     invented: $('set-invented').checked,
+    nameFakes: $('set-namefakes').checked,
     subteamsAll: $('set-sub-all').checked,
     subteams: [...document.querySelectorAll('.sub-cb')].filter((c) => c.checked).map((c) => c.value),
   };
