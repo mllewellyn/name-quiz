@@ -924,7 +924,7 @@ function updateGate() {
 $('guest-btn').addEventListener('click', () => {
   startGuest();
   $('nav').hidden = false;
-  showView('quiz');
+  showView('roster');
 });
 
 $('gate-form').addEventListener('submit', async (e) => {
@@ -942,7 +942,8 @@ $('gate-form').addEventListener('submit', async (e) => {
   try {
     await unlockOrCreate();
     $('nav').hidden = false;
-    showView('quiz');
+    // New vault: paste the roster first. Existing passkey: go straight to the quiz.
+    showView(isNew ? 'roster' : 'quiz');
   } catch (ex) {
     err.textContent = ex.message;
   } finally {
