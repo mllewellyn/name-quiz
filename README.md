@@ -61,7 +61,7 @@ Options are on the Quiz home screen. They contain no student data and are stored
 - Fake names come from a small built-in list of generic names. They are not drawn from any real data.
 - **There is no recovery without the passkey.** If you lose every device that holds the passkey, the roster and history are gone. Re-pasting the roster from the sheet is quick, but score history would be lost. Synced passkeys (iCloud Keychain, Google Password Manager, 1Password) avoid this; a device-bound security key is the riskiest choice.
 - Data is per browser and per origin. Using a different phone or browser means a separate, empty vault. Clear it with Clear history / Delete roster, or by clearing the site data in the browser.
-- Lock clears the key from memory. Unlocking again requires the passkey.
+- "Save data locally" (the lock button) clears the key from memory. Unlocking again requires the passkey.
 - Guest mode (no passkey) writes nothing to `localStorage`. Everything is lost on reload or lock.
 - Passkeys are tied to the site's domain, so the GitHub Pages address must stay the same for the passkey to keep working.
 
