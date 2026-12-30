@@ -310,7 +310,10 @@ function parseRoster(text) {
   const delim = lines.some((l) => l.includes('\t')) ? '\t' : ',';
   const students = [];
   const problems = [];
-  const seen = new Set();
+  const exact = new Set();        // identical rows, dropped silently (counted)
+  const byName = new Map();       // nameKey -> count, to flag same name with different details
+  const unknownSubteams = new Set();
+  let exactDupes = 0;
 
   lines.forEach((line, i) => {
     const lineNo = i + 1;
@@ -319,24 +322,42 @@ function parseRoster(text) {
     if (i === 0 && /^first/i.test(cols[0] || '') && /^last/i.test(cols[1] || '')) return; // header row
 
     const [first = '', last = '', subteamRaw = '', , pronouns = '', yearRaw = ''] = cols;
-    const subteam = matchSubteam(subteamRaw);
     const yearMatch = yearRaw.match(/\d{4}/);
     const year = yearMatch ? Number(yearMatch[0]) : NaN;
 
+    // Subteam: the four standard names are matched loosely; anything else is kept as typed.
+    let subteam = matchSubteam(subteamRaw);
+    if (!subteam && subteamRaw) {
+      subteam = subteamRaw;
+      unknownSubteams.add(subteamRaw);
+    }
+
     const errors = [];
     if (!first || !last) errors.push('missing first or last name');
-    if (!subteam) errors.push(`unknown subteam "${subteamRaw}"`);
     if (!(year >= 1950 && year <= 2200)) errors.push(`bad graduation year "${yearRaw}"`);
     if (errors.length) {
       problems.push(`Line ${lineNo} skipped: ${errors.join('; ')}.`);
       return;
     }
-    const student = { first, last, subteam, pronouns, year };
-    if (seen.has(nameKey(student))) problems.push(`Line ${lineNo}: duplicate name, kept both.`);
-    seen.add(nameKey(student));
+
+    const student = { first, last, subteam: subteam || '', pronouns, year };
+    const rowKey = JSON.stringify(student);
+    if (exact.has(rowKey)) { exactDupes++; return; }
+    exact.add(rowKey);
+
+    const nk = nameKey(student);
+    byName.set(nk, (byName.get(nk) || 0) + 1);
     students.push(student);
   });
-  return { students, problems };
+
+  const sameNameDiffDetails = [...byName.values()].filter((n) => n > 1).length;
+  if (unknownSubteams.size) {
+    problems.push(`Subteam(s) not in the standard four, kept as typed: ${[...unknownSubteams].join(', ')}.`);
+  }
+  if (sameNameDiffDetails) {
+    problems.push(`${sameNameDiffDetails} name(s) appear more than once with different details; all kept.`);
+  }
+  return { students, problems, exactDupes };
 }
 
 // ---------- round generation ----------
@@ -647,7 +668,7 @@ function renderRoster() {
 
 $('roster-save').addEventListener('click', async () => {
   const rep = $('roster-report');
-  const { students, problems } = parseRoster($('roster-input').value);
+  const { students, problems, exactDupes } = parseRoster($('roster-input').value);
   if (!students.length) {
     rep.className = 'report error';
     rep.textContent = 'No valid rows found. ' + problems.join(' ');
@@ -659,7 +680,7 @@ $('roster-save').addEventListener('click', async () => {
   await saveVault();
   $('roster-input').value = '';
   rep.className = 'report good';
-  rep.innerHTML = `Saved ${students.length} students.` +
+  rep.innerHTML = `Saved ${students.length} students` + (exactDupes ? ` (${exactDupes} identical row${exactDupes === 1 ? '' : 's'} ignored)` : '') + '.' +
     (problems.length ? `<ul>${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
   renderRoster();
 });
