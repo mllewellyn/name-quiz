@@ -71,6 +71,8 @@ const DEFAULT_SETTINGS = {
   fields: { subteam: 'on', pronouns: 'off', year: 'off' }, // 'off' | 'on' | 'mix'
   roundTypes: { two_real: true, one_fake: true, two_fake: true },
   invented: true,
+  subteamsAll: true,   // true: every subteam; false: only those in `subteams`
+  subteams: [],
 };
 
 function mergeSettings(raw) {
@@ -85,6 +87,8 @@ function mergeSettings(raw) {
     if (typeof raw.roundTypes?.[k] === 'boolean') s.roundTypes[k] = raw.roundTypes[k];
   }
   if (typeof raw.invented === 'boolean') s.invented = raw.invented;
+  if (typeof raw.subteamsAll === 'boolean') s.subteamsAll = raw.subteamsAll;
+  if (Array.isArray(raw.subteams)) s.subteams = raw.subteams.filter((x) => typeof x === 'string');
   return s;
 }
 
@@ -110,6 +114,7 @@ function summarize(s) {
     shown.length ? `Name + ${shown.join(', ')}` : 'Name only',
     types.length ? types.join(' / ') : 'no round types',
     s.invented ? 'invented fakes' : 'no invented fakes',
+    s.subteamsAll ? 'all subteams' : `subteams: ${s.subteams.join(', ') || 'none'}`,
     `${s.rounds} rounds`,
   ].join(' · ');
 }
@@ -362,8 +367,14 @@ function parseRoster(text) {
 
 // ---------- round generation ----------
 
+// Students included in a session: all of them, or only the chosen subteams.
+function sessionRoster(roster, s) {
+  return s.subteamsAll ? roster : roster.filter((r) => s.subteams.includes(r.subteam));
+}
+
 // Which round types and fake methods are possible with this roster and these settings.
 function availability(roster, s) {
+  if (!roster.length) return { types: [], mixable: [] };
   const mixable = FIELDS
     .filter((f) => s.fields[f.key] === 'mix' && new Set(roster.map((r) => r[f.key])).size >= 2)
     .map((f) => f.key);
@@ -486,7 +497,7 @@ let session = null;      // { id, startedAt, settings, rounds: [], finished }
 let activeRound = null;  // { type, checked, cards: [{ p, fake, how, field, realValue, flagged }] }
 
 function startSession() {
-  if (!availability(vault.roster, settings).types.length) return;
+  if (!availability(sessionRoster(vault.roster, settings), settings).types.length) return;
   session = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
     startedAt: new Date().toISOString(),
@@ -498,7 +509,8 @@ function startSession() {
 }
 
 function nextRound() {
-  activeRound = buildRound(vault.roster, session.settings, availability(vault.roster, session.settings));
+  const pool = sessionRoster(vault.roster, session.settings);
+  activeRound = buildRound(pool, session.settings, availability(pool, session.settings));
 }
 
 // Saves the session into history once its first round is checked.
@@ -738,11 +750,29 @@ function renderAvailable() {
     start.disabled = true;
     return;
   }
-  const types = availability(vault.roster, settings).types;
+  const pool = sessionRoster(vault.roster, settings);
+  if (!pool.length) {
+    el.textContent = 'No students in the selected subteams.';
+    start.disabled = true;
+    return;
+  }
+  const types = availability(pool, settings).types;
   el.textContent = types.length
     ? `Possible round types now: ${types.map((t) => ROUND_LABELS[t]).join(', ')}.`
     : 'No round types are possible with this roster and these settings.';
   start.disabled = !types.length;
+}
+
+// Subteam checkboxes: the four standard subteams plus any other subteam in the roster.
+function renderSubteams() {
+  const roster = vault ? vault.roster : [];
+  const names = [...new Set([...SUBTEAMS, ...roster.map((r) => r.subteam).filter(Boolean)])];
+  $('set-sub-all').checked = settings.subteamsAll;
+  $('set-subteams').classList.toggle('greyed', settings.subteamsAll);
+  $('set-subteams').innerHTML = names.map((n) => {
+    const checked = settings.subteamsAll || settings.subteams.includes(n);
+    return `<label class="check"><input type="checkbox" class="sub-cb" value="${esc(n)}" ${checked ? 'checked' : ''} ${settings.subteamsAll ? 'disabled' : ''}> ${esc(n)}</label>`;
+  }).join('');
 }
 
 function renderSettings() {
@@ -750,6 +780,7 @@ function renderSettings() {
   for (const f of FIELDS) $(`set-f-${f.key}`).value = settings.fields[f.key];
   for (const k of Object.keys(ROUND_LABELS)) $(`set-rt-${k}`).checked = settings.roundTypes[k];
   $('set-invented').checked = settings.invented;
+  renderSubteams();
   renderAvailable();
 }
 
@@ -761,6 +792,8 @@ $('settings-form').addEventListener('change', () => {
     fields: {},
     roundTypes: {},
     invented: $('set-invented').checked,
+    subteamsAll: $('set-sub-all').checked,
+    subteams: [...document.querySelectorAll('.sub-cb')].filter((c) => c.checked).map((c) => c.value),
   };
   for (const f of FIELDS) raw.fields[f.key] = $(`set-f-${f.key}`).value;
   for (const k of Object.keys(ROUND_LABELS)) raw.roundTypes[k] = $(`set-rt-${k}`).checked;

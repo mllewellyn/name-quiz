@@ -49,6 +49,7 @@ All quiz options are settings rather than preset modes:
 
 - Rounds per session
 - For each of subteam, pronouns and graduation year: hidden, shown, or shown and sometimes mixed up
+- Subteams in the session: all of them, or only the ticked ones ("All" greys out the individual boxes)
 - Which round types are allowed
 - Whether invented names are used as fakes
 
