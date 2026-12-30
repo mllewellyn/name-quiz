@@ -426,7 +426,8 @@ function makeFake(roster, s, avail, used) {
     p: {
       first,
       last,
-      subteam: pick(SUBTEAMS),
+      // Only subteams present in the session's pool, so fakes stay inside the selected subteams.
+      subteam: pick([...new Set(roster.map((r) => r.subteam))]),
       pronouns: pick(pronounSet),
       year: minY - 1 + Math.floor(Math.random() * (maxY - minY + 3)),
     },
