@@ -58,9 +58,30 @@ const shuffle = (arr) => {
 const nameKey = (p) => `${p.first}|${p.last}`.trim().toLowerCase();
 const fullName = (p) => `${p.first} ${p.last}`;
 const fieldLabel = (key) => FIELDS.find((f) => f.key === key).label;
+// School year starts in August. In the school year starting in fall S, a class graduating
+// in spring Y is in grade 13 - (Y - S): 2027 is a senior in the 2026-27 school year.
+function schoolYearStart(now = new Date()) {
+  return now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1;
+}
+
+const GRADE_NAMES = { 12: 'Senior', 11: 'Junior', 10: 'Sophomore', 9: 'Freshman' };
+
+function ordinal(n) {
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th'
+    : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+  return n + suffix;
+}
+
+function gradeLabel(year, now = new Date()) {
+  const grade = 13 - (year - schoolYearStart(now));
+  if (grade >= 13) return 'Graduated';
+  if (grade < 1) return 'Not in school';
+  return GRADE_NAMES[grade] || `${ordinal(grade)} grader`;
+}
+
 const fieldText = (key, v) => {
   if (key === 'pronouns') return v || '—';
-  if (key === 'year') return v ? String(v) : '—';
+  if (key === 'year') return v ? `${v} (${gradeLabel(v)})` : '—';
   return v || '—';
 };
 
