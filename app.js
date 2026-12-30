@@ -772,6 +772,7 @@ function renderRoster() {
 
 $('roster-save').addEventListener('click', async () => {
   const rep = $('roster-report');
+  if (!vault) { rep.className = 'report error'; rep.textContent = 'Unlock first.'; return; }
   const { students, problems, exactDupes } = parseRoster($('roster-input').value);
   if (!students.length) {
     rep.className = 'report error';
@@ -901,6 +902,8 @@ $('settings-form').addEventListener('change', () => {
 const VIEWS = ['gate', 'quiz', 'roster', 'history'];
 
 function showView(name) {
+  // Nothing but the unlock screen is reachable without an unlocked vault.
+  if (name !== 'gate' && !vault) name = 'gate';
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
   document.querySelectorAll('.nav-btn[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   if (name === 'quiz') renderQuiz();
