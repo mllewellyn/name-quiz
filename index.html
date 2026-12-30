@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<!-- Nothing may leave the device: no network requests at all. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'">
+<title>Name Quiz</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>Name Quiz</h1>
+  <nav id="nav" hidden>
+    <button class="nav-btn" data-view="quiz">Quiz</button>
+    <button class="nav-btn" data-view="roster">Roster</button>
+    <button class="nav-btn" data-view="history">History</button>
+    <button class="nav-btn" id="lock-btn">Lock</button>
+  </nav>
+</header>
+
+<main>
+  <!-- Gate: create or unlock the encrypted vault -->
+  <section id="view-gate" class="view" hidden>
+    <div class="card narrow">
+      <h2 id="gate-title">Unlock</h2>
+      <p class="hint" id="gate-help"></p>
+      <form id="gate-form">
+        <div class="actions">
+          <button type="submit" class="primary" id="gate-submit">Unlock with passkey</button>
+          <button type="button" class="ghost" id="guest-btn">Continue without passkey</button>
+        </div>
+        <p class="hint" id="guest-hint"></p>
+        <p class="error" id="gate-error" role="alert"></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Quiz: home screen (start button + options), then the session -->
+  <section id="view-quiz" class="view" hidden>
+    <div id="quiz-home">
+      <div class="card">
+        <h2>Start a session</h2>
+        <p class="hint">Tap the card(s) you think are <strong>fake</strong>, then check. Leave real ones untapped.</p>
+        <div class="actions"><button class="primary" id="start-btn">Start session</button></div>
+      </div>
+      <div class="card">
+        <h2>Options</h2>
+        <p class="hint">Saved automatically. They apply to the session you start next.</p>
+        <form id="settings-form">
+        <fieldset>
+          <legend>Session</legend>
+          <label class="field inline">Rounds per session
+            <input type="number" id="set-rounds" min="1" max="100" step="1">
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Show on each card</legend>
+          <p class="hint">Name is always shown. For each field, choose hidden, shown, or shown and sometimes mixed up on fake cards (a real name with this field swapped for another student's value).</p>
+          <label class="field inline">Subteam
+            <select id="set-f-subteam">
+              <option value="off">Hidden</option>
+              <option value="on">Shown</option>
+              <option value="mix">Shown, sometimes mixed up</option>
+            </select>
+          </label>
+          <label class="field inline">Pronouns
+            <select id="set-f-pronouns">
+              <option value="off">Hidden</option>
+              <option value="on">Shown</option>
+              <option value="mix">Shown, sometimes mixed up</option>
+            </select>
+          </label>
+          <label class="field inline">Graduation year
+            <select id="set-f-year">
+              <option value="off">Hidden</option>
+              <option value="on">Shown</option>
+              <option value="mix">Shown, sometimes mixed up</option>
+            </select>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Round types</legend>
+          <label class="check"><input type="checkbox" id="set-rt-two_real"> Two real students</label>
+          <label class="check"><input type="checkbox" id="set-rt-one_fake"> One real + one fake</label>
+          <label class="check"><input type="checkbox" id="set-rt-two_fake"> Two fakes</label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Fakes</legend>
+          <label class="check"><input type="checkbox" id="set-invented"> Invented names (not on the roster)</label>
+          <p class="hint">A fake is any card that doesn't match the roster exactly. Fakes can be invented names, or real names with a mixed-up field. Mixing needs at least one field set to "sometimes mixed up" and at least 2 students.</p>
+        </fieldset>
+
+        <p class="hint" id="set-available"></p>
+      </form>
+      </div>
+    </div>
+    <div id="quiz-body"></div>
+  </section>
+
+  <!-- Roster -->
+  <section id="view-roster" class="view" hidden>
+    <div class="card">
+      <h2>Roster</h2>
+      <p id="roster-summary" class="hint"></p>
+      <p class="hint">
+        Copy the rows from the attendance sheet and paste them below. Column order:
+        first name, last name, subteam, student ID (ignored), pronouns, graduation year.
+        Tab-separated (straight from Sheets) and CSV both work. Pasting replaces the whole roster.
+        The box is cleared after saving.
+      </p>
+      <textarea id="roster-input" rows="8" spellcheck="false" autocomplete="off" placeholder="Paste rows here"></textarea>
+      <div class="actions">
+        <button class="primary" id="roster-save">Save roster</button>
+        <button class="danger" id="roster-delete">Delete roster</button>
+      </div>
+      <div id="roster-report" class="report" role="status"></div>
+      <details class="roster-details">
+        <summary>Show loaded students</summary>
+        <div class="table-wrap" id="roster-table"></div>
+      </details>
+    </div>
+  </section>
+
+  <!-- History -->
+  <section id="view-history" class="view" hidden>
+    <div class="card">
+      <h2>Score history</h2>
+      <div id="history-stats"></div>
+      <div id="history-list"></div>
+      <div class="actions">
+        <button class="danger" id="history-clear">Clear history</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

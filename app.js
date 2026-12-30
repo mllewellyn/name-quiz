@@ -1,0 +1,808 @@
+'use strict';
+
+/* ==========================================================================
+   Name Quiz
+   - Everything runs in the browser. No network requests (see CSP in index.html).
+   - Roster and score history live in one vault in localStorage, encrypted with
+     AES-GCM using a key derived from a passkey (WebAuthn PRF extension + HKDF).
+   - Settings contain no student data and are stored in plain localStorage.
+   ========================================================================== */
+
+// ---------- constants ----------
+
+const SUBTEAMS = ['Electrical', 'Outreach/Business', 'Programming', 'Mechanical'];
+
+const FIELDS = [
+  { key: 'subteam', label: 'Subteam' },
+  { key: 'pronouns', label: 'Pronouns' },
+  { key: 'year', label: 'Graduation year' },
+];
+
+const ROUND_LABELS = {
+  two_real: 'Two real',
+  one_fake: 'One real + one fake',
+  two_fake: 'Two fakes',
+};
+
+const PRONOUN_POOL = ['she/her', 'he/him', 'they/them'];
+
+// Generic invented names for fake cards. Not drawn from any student list.
+const FIRST_POOL = ['Avery', 'Jordan', 'Riley', 'Taylor', 'Morgan', 'Casey', 'Quinn', 'Reese', 'Harper', 'Rowan',
+  'Emerson', 'Finley', 'Sage', 'Parker', 'Dakota', 'Logan', 'Hayden', 'Blake', 'Skyler', 'Kendall', 'Marlowe',
+  'Shay', 'Lennon', 'Peyton', 'Devon', 'Kai', 'Remy', 'Ellis', 'Tatum', 'Wren', 'Arden', 'Indigo', 'Oakley',
+  'Sawyer', 'Brooke', 'Nico', 'Lane', 'Jules'];
+const LAST_POOL = ['Abernathy', 'Bellweather', 'Castellano', 'Donnelly', 'Ekwueme', 'Fairbanks', 'Gallagher',
+  'Halvorsen', 'Iwasaki', 'Jankowski', 'Kowalczyk', 'Lindqvist', 'Marchetti', 'Nakamura', 'Okafor', 'Pemberton',
+  'Quintero', 'Rasmussen', 'Sandoval', 'Thackeray', 'Ueda', 'Vasquez', 'Whitlock', 'Yildiz', 'Zielinski',
+  'Akhtar', 'Brennan', 'Calloway', 'Dunmore', 'Eastman', 'Fenwick', 'Greaves', 'Hollis', 'Ingram', 'Joshi',
+  'Keane', 'Lundgren', 'Mercer', 'Novak', 'Oyelaran', 'Prescott'];
+
+const VAULT_KEY = 'nameQuiz.vault.v1';
+const SETTINGS_KEY = 'nameQuiz.settings.v1';
+const KDF_ITER = 250000;
+
+// ---------- small helpers ----------
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const shuffle = (arr) => {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+};
+const nameKey = (p) => `${p.first}|${p.last}`.trim().toLowerCase();
+const fullName = (p) => `${p.first} ${p.last}`;
+const fieldLabel = (key) => FIELDS.find((f) => f.key === key).label;
+const fieldText = (key, v) => {
+  if (key === 'pronouns') return v || '—';
+  if (key === 'year') return v ? String(v) : '—';
+  return v || '—';
+};
+
+// ---------- settings (no student data) ----------
+
+const DEFAULT_SETTINGS = {
+  rounds: 10,
+  fields: { subteam: 'on', pronouns: 'off', year: 'off' }, // 'off' | 'on' | 'mix'
+  roundTypes: { two_real: true, one_fake: true, two_fake: true },
+  invented: true,
+};
+
+function mergeSettings(raw) {
+  const s = structuredClone(DEFAULT_SETTINGS);
+  if (!raw || typeof raw !== 'object') return s;
+  if (Number.isInteger(raw.rounds)) s.rounds = Math.min(100, Math.max(1, raw.rounds));
+  for (const f of FIELDS) {
+    const v = raw.fields?.[f.key];
+    if (v === 'off' || v === 'on' || v === 'mix') s.fields[f.key] = v;
+  }
+  for (const k of Object.keys(s.roundTypes)) {
+    if (typeof raw.roundTypes?.[k] === 'boolean') s.roundTypes[k] = raw.roundTypes[k];
+  }
+  if (typeof raw.invented === 'boolean') s.invented = raw.invented;
+  return s;
+}
+
+function loadSettings() {
+  try {
+    return mergeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY)));
+  } catch {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+}
+
+let settings = loadSettings();
+
+function saveSettings() {
+  if (persistent) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+function summarize(s) {
+  const shown = FIELDS.filter((f) => s.fields[f.key] !== 'off')
+    .map((f) => f.label.replace('Graduation year', 'grad year') + (s.fields[f.key] === 'mix' ? ' (mixed)' : ''));
+  const types = Object.keys(ROUND_LABELS).filter((k) => s.roundTypes[k]).map((k) => ROUND_LABELS[k]);
+  return [
+    shown.length ? `Name + ${shown.join(', ')}` : 'Name only',
+    types.length ? types.join(' / ') : 'no round types',
+    s.invented ? 'invented fakes' : 'no invented fakes',
+    `${s.rounds} rounds`,
+  ].join(' · ');
+}
+
+// ---------- encrypted vault (passkey) ----------
+//
+// The vault key comes from a passkey via the WebAuthn PRF extension. The PRF output
+// is stable for a given credential and salt, so the same passkey always re-derives
+// the same key. Only the credential ID and PRF salt are stored in clear; neither is
+// secret on its own.
+
+let vault = null;       // { roster: [], history: [] } while unlocked
+let vaultKey = null;    // AES-GCM CryptoKey while unlocked
+let vaultMeta = null;   // { credId, prfSalt } (base64) while unlocked
+let saveChain = Promise.resolve();
+// false in guest mode (no passkey): nothing is written to localStorage, so data lasts
+// only until the page is reloaded or locked.
+let persistent = true;
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const RP_NAME = 'Name Quiz';
+
+function toB64(bytes) {
+  const u = new Uint8Array(bytes);
+  let s = '';
+  for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+  return btoa(s);
+}
+
+function fromB64(str) {
+  const bin = atob(str);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+}
+
+async function keyFromPrf(ikm) {
+  const base = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode('name-quiz vault v2') },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+// Asks the authenticator for the PRF output for this credential and salt.
+async function prfOutput(credId, salt) {
+  let assertion;
+  try {
+    assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        allowCredentials: [{ type: 'public-key', id: credId }],
+        userVerification: 'required',
+        extensions: { prf: { eval: { first: salt } } },
+        timeout: 60000,
+      },
+    });
+  } catch (ex) {
+    if (ex.name === 'NotAllowedError') throw new Error('Passkey prompt was cancelled.');
+    throw new Error('Passkey request failed: ' + ex.message);
+  }
+  const out = assertion?.getClientExtensionResults().prf?.results?.first;
+  if (!out) throw new Error(PRF_UNSUPPORTED);
+  return out;
+}
+
+const PRF_UNSUPPORTED = 'This browser or passkey does not support the PRF extension, so the data cannot be encrypted with it. Try a recent Chrome, Edge or Safari, or a passkey manager that supports PRF.';
+
+// Creates a passkey and returns the vault key material.
+async function passkeyCreate() {
+  const prfSalt = crypto.getRandomValues(new Uint8Array(32));
+  let cred;
+  try {
+    cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: RP_NAME },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'name-quiz', displayName: RP_NAME },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+        extensions: { prf: { eval: { first: prfSalt } } },
+        timeout: 60000,
+      },
+    });
+  } catch (ex) {
+    if (ex.name === 'NotAllowedError') throw new Error('Passkey creation was cancelled.');
+    throw new Error('Passkey creation failed: ' + ex.message);
+  }
+  if (!cred) throw new Error('No passkey was created.');
+  let ikm = cred.getClientExtensionResults().prf?.results?.first;
+  // Some browsers only return PRF output on get(), so fall back to asking for it.
+  if (!ikm) ikm = await prfOutput(new Uint8Array(cred.rawId), prfSalt);
+  return { meta: { credId: toB64(cred.rawId), prfSalt: toB64(prfSalt) }, ikm };
+}
+
+// Writes are queued so an older write can never land after a newer one.
+function saveVault() {
+  if (!persistent) return Promise.resolve();
+  saveChain = saveChain.then(async () => {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, vaultKey, enc.encode(JSON.stringify(vault)));
+    localStorage.setItem(VAULT_KEY, JSON.stringify({
+      v: 2,
+      credId: vaultMeta.credId,
+      prfSalt: vaultMeta.prfSalt,
+      iv: toB64(iv),
+      data: toB64(ct),
+    }));
+  });
+  return saveChain;
+}
+
+async function unlockOrCreate() {
+  const stored = JSON.parse(localStorage.getItem(VAULT_KEY) || 'null');
+  if (!stored) {
+    const { meta, ikm } = await passkeyCreate();
+    vaultKey = await keyFromPrf(ikm);
+    vaultMeta = meta;
+    vault = { roster: [], history: [] };
+    await saveVault();
+    return;
+  }
+  const ikm = await prfOutput(fromB64(stored.credId), fromB64(stored.prfSalt));
+  const key = await keyFromPrf(ikm);
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(stored.iv) }, key, fromB64(stored.data));
+  } catch {
+    throw new Error('This passkey does not unlock this vault.');
+  }
+  vault = JSON.parse(dec.decode(plain));
+  vault.roster ||= [];
+  vault.history ||= [];
+  vaultKey = key;
+  vaultMeta = { credId: stored.credId, prfSalt: stored.prfSalt };
+}
+
+// Guest mode: no passkey, nothing persisted. Lost on reload or lock.
+function startGuest() {
+  persistent = false;
+  vault = { roster: [], history: [] };
+  vaultKey = null;
+  vaultMeta = null;
+}
+
+function lock() {
+  persistent = true;
+  vault = null;
+  vaultKey = null;
+  vaultMeta = null;
+  session = null;
+  activeRound = null;
+  $('nav').hidden = true;
+  updateGate();
+  showView('gate');
+}
+
+// ---------- roster parsing ----------
+
+const normSubteam = (s) => String(s).toLowerCase().replace(/[\s/-]/g, '');
+
+function matchSubteam(raw) {
+  const k = normSubteam(raw);
+  return SUBTEAMS.find((s) => normSubteam(s) === k) || null;
+}
+
+// Splits one line on a tab, or on commas with simple quote handling.
+function splitRow(line, delim) {
+  if (delim === '\t') return line.split('\t').map((s) => s.trim());
+  const out = [];
+  let cur = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quoted) {
+      if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else cur += c;
+    } else if (c === '"') {
+      quoted = true;
+    } else if (c === delim) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += c;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function parseRoster(text) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
+  const delim = lines.some((l) => l.includes('\t')) ? '\t' : ',';
+  const students = [];
+  const problems = [];
+  const seen = new Set();
+
+  lines.forEach((line, i) => {
+    const lineNo = i + 1;
+    const cols = splitRow(line, delim);
+    if (!cols.some((c) => c)) return;
+    if (i === 0 && /^first/i.test(cols[0] || '') && /^last/i.test(cols[1] || '')) return; // header row
+
+    const [first = '', last = '', subteamRaw = '', , pronouns = '', yearRaw = ''] = cols;
+    const subteam = matchSubteam(subteamRaw);
+    const yearMatch = yearRaw.match(/\d{4}/);
+    const year = yearMatch ? Number(yearMatch[0]) : NaN;
+
+    const errors = [];
+    if (!first || !last) errors.push('missing first or last name');
+    if (!subteam) errors.push(`unknown subteam "${subteamRaw}"`);
+    if (!(year >= 1950 && year <= 2200)) errors.push(`bad graduation year "${yearRaw}"`);
+    if (errors.length) {
+      problems.push(`Line ${lineNo} skipped: ${errors.join('; ')}.`);
+      return;
+    }
+    const student = { first, last, subteam, pronouns, year };
+    if (seen.has(nameKey(student))) problems.push(`Line ${lineNo}: duplicate name, kept both.`);
+    seen.add(nameKey(student));
+    students.push(student);
+  });
+  return { students, problems };
+}
+
+// ---------- round generation ----------
+
+// Which round types and fake methods are possible with this roster and these settings.
+function availability(roster, s) {
+  const mixable = FIELDS
+    .filter((f) => s.fields[f.key] === 'mix' && new Set(roster.map((r) => r[f.key])).size >= 2)
+    .map((f) => f.key);
+  const canFake = s.invented || mixable.length > 0;
+  const types = [];
+  if (s.roundTypes.two_real && roster.length >= 2) types.push('two_real');
+  if (s.roundTypes.one_fake && roster.length >= 1 && canFake) types.push('one_fake');
+  if (s.roundTypes.two_fake && canFake) types.push('two_fake');
+  return { types, mixable };
+}
+
+function yearRange(roster) {
+  const ys = roster.map((r) => r.year);
+  return [Math.min(...ys), Math.max(...ys)];
+}
+
+// Returns a fake card: { p, fake: true, how, field?, realValue? } or null if impossible.
+function makeFake(roster, s, avail, used) {
+  const useMix = avail.mixable.length > 0 && (!s.invented || Math.random() < 0.5);
+  if (useMix) {
+    for (const src of shuffle(roster.filter((r) => !used.has(nameKey(r))))) {
+      const fields = avail.mixable.filter((k) => roster.some((o) => o[k] !== src[k]));
+      if (!fields.length) continue;
+      const field = pick(fields);
+      const others = roster.filter((o) => o[field] !== src[field]).map((o) => o[field]);
+      return {
+        p: { ...src, [field]: pick(others) },
+        fake: true,
+        how: 'mixed',
+        field,
+        realValue: src[field],
+      };
+    }
+    if (!s.invented) return null;
+  }
+
+  const rosterNames = new Set(roster.map(nameKey));
+  let first = pick(FIRST_POOL);
+  let last = pick(LAST_POOL);
+  for (let i = 0; i < 100; i++) {
+    first = pick(FIRST_POOL);
+    last = pick(LAST_POOL);
+    const k = `${first}|${last}`.toLowerCase();
+    if (!rosterNames.has(k) && !used.has(k)) break;
+  }
+  const pronounSet = [...new Set([...roster.map((r) => r.pronouns).filter(Boolean), ...PRONOUN_POOL])];
+  const [minY, maxY] = yearRange(roster);
+  return {
+    p: {
+      first,
+      last,
+      subteam: pick(SUBTEAMS),
+      pronouns: pick(pronounSet),
+      year: minY - 1 + Math.floor(Math.random() * (maxY - minY + 3)),
+    },
+    fake: true,
+    how: 'invented',
+  };
+}
+
+function buildRound(roster, s, avail) {
+  if (!avail.types.length) return null;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const type = pick(avail.types);
+    const kinds = type === 'two_real' ? ['real', 'real']
+      : type === 'one_fake' ? shuffle(['real', 'fake'])
+        : ['fake', 'fake'];
+    const used = new Set();
+    const cards = [];
+    let ok = true;
+
+    for (const kind of kinds.filter((k) => k === 'real')) {
+      const st = shuffle(roster).find((r) => !used.has(nameKey(r)));
+      if (!st) { ok = false; break; }
+      used.add(nameKey(st));
+      cards.push({ p: { ...st }, fake: false, how: null });
+    }
+    if (!ok) continue;
+
+    for (const kind of kinds.filter((k) => k === 'fake')) {
+      const f = makeFake(roster, s, avail, used);
+      if (!f) { ok = false; break; }
+      used.add(nameKey(f.p));
+      cards.push(f);
+    }
+    if (!ok) continue;
+
+    return {
+      type,
+      checked: false,
+      cards: shuffle(cards).map((c) => ({ ...c, flagged: false })),
+    };
+  }
+  return null;
+}
+
+// ---------- scoring ----------
+
+function scoreOf(rounds) {
+  const out = { total: 0, correct: 0, fakes: 0, found: 0, falseAlarms: 0, perfect: 0 };
+  for (const r of rounds) {
+    let perfect = true;
+    for (const c of r.cards) {
+      out.total++;
+      const right = c.flagged === c.fake;
+      if (right) out.correct++; else perfect = false;
+      if (c.fake) { out.fakes++; if (c.flagged) out.found++; }
+      else if (c.flagged) out.falseAlarms++;
+    }
+    if (perfect) out.perfect++;
+  }
+  return out;
+}
+
+const pctOf = (sc) => (sc.total ? Math.round((100 * sc.correct) / sc.total) : 0);
+
+// ---------- quiz state ----------
+
+let session = null;      // { id, startedAt, settings, rounds: [], finished }
+let activeRound = null;  // { type, checked, cards: [{ p, fake, how, field, realValue, flagged }] }
+
+function startSession() {
+  if (!availability(vault.roster, settings).types.length) return;
+  session = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    startedAt: new Date().toISOString(),
+    settings: structuredClone(settings),
+    rounds: [],
+    finished: false,
+  };
+  nextRound();
+}
+
+function nextRound() {
+  activeRound = buildRound(vault.roster, session.settings, availability(vault.roster, session.settings));
+}
+
+// Saves the session into history once its first round is checked.
+function saveSession() {
+  if (!vault.history.includes(session)) vault.history.push(session);
+  return saveVault();
+}
+
+function checkRound() {
+  if (!activeRound || activeRound.checked) return;
+  activeRound.checked = true;
+  session.rounds.push(activeRound);
+  saveSession();
+  renderQuiz();
+}
+
+function advance() {
+  if (!activeRound || !activeRound.checked) return;
+  if (session.rounds.length >= session.settings.rounds) {
+    endSession();
+  } else {
+    nextRound();
+  }
+  renderQuiz();
+}
+
+function endSession() {
+  activeRound = null;
+  session.finished = true;
+}
+
+// ---------- quiz rendering ----------
+
+function explain(c) {
+  if (!c.fake) return 'On the roster.';
+  if (c.how === 'invented') return 'Name is not on the roster.';
+  return `${fieldLabel(c.field)} shows "${fieldText(c.field, c.p[c.field])}", but the real value is "${fieldText(c.field, c.realValue)}".`;
+}
+
+function cardHTML(c, i, s, checked) {
+  const cls = ['student'];
+  if (c.flagged) cls.push('flagged');
+  if (checked) cls.push(c.flagged === c.fake ? 'right' : 'wrong');
+
+  const rows = FIELDS.filter((f) => s.fields[f.key] !== 'off')
+    .map((f) => `<div class="row"><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}</dd></div>`)
+    .join('');
+  const tag = !checked && c.flagged ? '<span class="tag">Marked fake</span>' : '';
+
+  let verdict = '';
+  if (checked) {
+    const ok = c.flagged === c.fake;
+    verdict = `<div class="verdict"><strong>${ok ? '✓ Correct' : '✗ Wrong'}</strong> · ${c.fake ? 'FAKE' : 'real'}. ${esc(explain(c))}</div>`;
+  }
+  const action = checked ? 'disabled' : `data-action="toggle" data-i="${i}"`;
+  return `<button type="button" class="${cls.join(' ')}" ${action} aria-pressed="${c.flagged}">
+      <div class="name">${esc(fullName(c.p))}</div>${tag}
+      <dl>${rows}</dl>${verdict}
+    </button>`;
+}
+
+function summaryHTML() {
+  const sc = scoreOf(session.rounds);
+  const body = session.rounds.length
+    ? `<p class="big">${pctOf(sc)}%</p>
+       <p>${sc.correct} of ${sc.total} cards right · ${sc.perfect} of ${session.rounds.length} rounds perfect</p>
+       <p>Fakes found ${sc.found} of ${sc.fakes} · False alarms ${sc.falseAlarms}</p>`
+    : '<p>No rounds were checked, so nothing was saved.</p>';
+  return `
+    <div class="card">
+      <h2>Session complete</h2>
+      ${body}
+      <p class="hint">${esc(summarize(session.settings))}</p>
+      <div class="actions"><button class="primary" data-action="new">New session</button></div>
+    </div>`;
+}
+
+function renderQuiz() {
+  const body = $('quiz-body');
+  const home = $('quiz-home');
+  if (!vault || !vault.roster.length) {
+    home.hidden = false;
+    renderSettings();
+    body.innerHTML = `<div class="card"><h2>No roster yet</h2>
+      <p>Paste your attendance rows on the <button class="link" data-goto="roster">Roster</button> page first.</p></div>`;
+    return;
+  }
+  if (!session) {
+    home.hidden = false;
+    body.innerHTML = '';
+    renderSettings();
+    return;
+  }
+  home.hidden = true;
+  if (session.finished) { body.innerHTML = summaryHTML(); return; }
+
+  const s = session.settings;
+  const done = session.rounds.length;
+  const n = activeRound && activeRound.checked ? done : done + 1;
+  const sc = scoreOf(session.rounds);
+
+  let html = `<div class="card">
+    <div class="quiz-head"><span>Round ${n} of ${s.rounds}</span><span>Cards right ${sc.correct} of ${sc.total}</span></div>`;
+
+  if (!activeRound) {
+    html += `<p class="error">Couldn't build a round with the current roster and settings. Check Settings.</p>
+      <div class="actions"><button class="ghost" data-action="end">End session</button></div></div>`;
+    body.innerHTML = html;
+    return;
+  }
+
+  const checked = activeRound.checked;
+  if (!checked) html += '<p class="hint">Tap any card that is a <strong>fake</strong>. Leave real ones untapped.</p>';
+  html += `<div class="cards">${activeRound.cards.map((c, i) => cardHTML(c, i, s, checked)).join('')}</div>`;
+
+  if (checked) {
+    const missed = activeRound.cards.filter((c) => c.fake && !c.flagged).length;
+    const falseAlarms = activeRound.cards.filter((c) => !c.fake && c.flagged).length;
+    const ok = missed === 0 && falseAlarms === 0;
+    html += `<p class="result ${ok ? 'good' : 'bad'}">${ok ? 'Round correct!'
+      : `${missed} fake${missed === 1 ? '' : 's'} missed · ${falseAlarms} false alarm${falseAlarms === 1 ? '' : 's'}`}</p>`;
+  }
+
+  html += '<div class="actions">';
+  if (!checked) html += '<button class="primary" data-action="check">Check</button>';
+  else html += `<button class="primary" data-action="next">${done >= s.rounds ? 'See summary' : 'Next round'}</button>`;
+  html += '<button class="ghost" data-action="end">End session</button></div></div>';
+  body.innerHTML = html;
+}
+
+$('start-btn').addEventListener('click', () => {
+  startSession();
+  renderQuiz();
+});
+
+$('quiz-body').addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action], [data-goto]');
+  if (!el) return;
+  if (el.dataset.goto) return showView(el.dataset.goto);
+  switch (el.dataset.action) {
+    case 'toggle': {
+      if (!activeRound || activeRound.checked) return;
+      const c = activeRound.cards[Number(el.dataset.i)];
+      c.flagged = !c.flagged;
+      break;
+    }
+    case 'check': checkRound(); return;
+    case 'next': advance(); return;
+    case 'end': if (session) endSession(); break;
+    case 'new': session = null; break;
+    default: return;
+  }
+  renderQuiz();
+});
+
+// ---------- roster view ----------
+
+function renderRoster() {
+  const r = vault.roster;
+  $('roster-summary').textContent = r.length ? `${r.length} students loaded.` : 'No students loaded yet.';
+  $('roster-table').innerHTML = r.length
+    ? `<table><thead><tr><th>First</th><th>Last</th><th>Subteam</th><th>Pronouns</th><th>Grad year</th></tr></thead><tbody>${
+      r.map((p) => `<tr><td>${esc(p.first)}</td><td>${esc(p.last)}</td><td>${esc(p.subteam)}</td><td>${esc(p.pronouns)}</td><td>${esc(p.year)}</td></tr>`).join('')
+    }</tbody></table>`
+    : '';
+}
+
+$('roster-save').addEventListener('click', async () => {
+  const rep = $('roster-report');
+  const { students, problems } = parseRoster($('roster-input').value);
+  if (!students.length) {
+    rep.className = 'report error';
+    rep.textContent = 'No valid rows found. ' + problems.join(' ');
+    return;
+  }
+  vault.roster = students;
+  session = null;
+  activeRound = null;
+  await saveVault();
+  $('roster-input').value = '';
+  rep.className = 'report good';
+  rep.innerHTML = `Saved ${students.length} students.` +
+    (problems.length ? `<ul>${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
+  renderRoster();
+});
+
+$('roster-delete').addEventListener('click', async () => {
+  if (!confirm('Delete the roster on this device? Score history is kept.')) return;
+  vault.roster = [];
+  session = null;
+  activeRound = null;
+  await saveVault();
+  $('roster-report').textContent = '';
+  renderRoster();
+});
+
+// ---------- history view ----------
+
+function renderHistory() {
+  const list = vault.history.slice().reverse();
+  const all = scoreOf(list.flatMap((s) => s.rounds));
+  $('history-stats').innerHTML = list.length
+    ? `<div class="stats">
+        <div><span>${list.length}</span>sessions</div>
+        <div><span>${pctOf(all)}%</span>cards right overall</div>
+        <div><span>${Math.max(...list.map((s) => pctOf(scoreOf(s.rounds))))}%</span>best session</div>
+      </div>`
+    : '';
+  $('history-list').innerHTML = list.length
+    ? list.map((s) => {
+      const sc = scoreOf(s.rounds);
+      return `<article class="hist">
+          <header><strong>${esc(new Date(s.startedAt).toLocaleString())}</strong><span class="pct">${pctOf(sc)}%</span></header>
+          <p>${sc.correct} of ${sc.total} cards · ${s.rounds.length} rounds · fakes found ${sc.found} of ${sc.fakes} · false alarms ${sc.falseAlarms}</p>
+          <p class="hint">${esc(summarize(s.settings))}</p>
+        </article>`;
+    }).join('')
+    : '<p class="hint">No sessions yet. Check at least one round in the Quiz to record it here.</p>';
+}
+
+$('history-clear').addEventListener('click', async () => {
+  if (!confirm('Delete all score history on this device?')) return;
+  vault.history = [];
+  session = null;
+  activeRound = null;
+  await saveVault();
+  renderHistory();
+});
+
+// ---------- settings view ----------
+
+function renderAvailable() {
+  const el = $('set-available');
+  const start = $('start-btn');
+  if (!vault || !vault.roster.length) {
+    el.textContent = 'Load a roster on the Roster page to start a session.';
+    start.disabled = true;
+    return;
+  }
+  const types = availability(vault.roster, settings).types;
+  el.textContent = types.length
+    ? `Possible round types now: ${types.map((t) => ROUND_LABELS[t]).join(', ')}.`
+    : 'No round types are possible with this roster and these settings.';
+  start.disabled = !types.length;
+}
+
+function renderSettings() {
+  $('set-rounds').value = settings.rounds;
+  for (const f of FIELDS) $(`set-f-${f.key}`).value = settings.fields[f.key];
+  for (const k of Object.keys(ROUND_LABELS)) $(`set-rt-${k}`).checked = settings.roundTypes[k];
+  $('set-invented').checked = settings.invented;
+  renderAvailable();
+}
+
+$('settings-form').addEventListener('submit', (e) => e.preventDefault());
+
+$('settings-form').addEventListener('change', () => {
+  const raw = {
+    rounds: Number($('set-rounds').value),
+    fields: {},
+    roundTypes: {},
+    invented: $('set-invented').checked,
+  };
+  for (const f of FIELDS) raw.fields[f.key] = $(`set-f-${f.key}`).value;
+  for (const k of Object.keys(ROUND_LABELS)) raw.roundTypes[k] = $(`set-rt-${k}`).checked;
+  settings = mergeSettings(raw);
+  saveSettings();
+  renderSettings();
+});
+
+// ---------- navigation and gate ----------
+
+const VIEWS = ['gate', 'quiz', 'roster', 'history'];
+
+function showView(name) {
+  for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
+  document.querySelectorAll('.nav-btn[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  if (name === 'quiz') renderQuiz();
+  if (name === 'roster') renderRoster();
+  if (name === 'history') renderHistory();
+}
+
+function updateGate() {
+  const hasVault = !!localStorage.getItem(VAULT_KEY);
+  $('gate-title').textContent = hasVault ? 'Unlock' : 'Create your vault';
+  $('gate-help').textContent = hasVault
+    ? 'Use your passkey to unlock the roster and score history stored on this device.'
+    : 'Your roster and score history will be encrypted on this device with a passkey. There is no passphrase. If you lose access to this passkey, the data cannot be recovered.';
+  $('gate-submit').textContent = hasVault ? 'Unlock with passkey' : 'Create passkey';
+  $('guest-hint').textContent = 'Without a passkey, nothing is saved. The roster, history and options are lost when you reload or lock.';
+}
+
+$('guest-btn').addEventListener('click', () => {
+  startGuest();
+  $('nav').hidden = false;
+  showView('quiz');
+});
+
+$('gate-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const isNew = !localStorage.getItem(VAULT_KEY);
+  const err = $('gate-error');
+  err.textContent = '';
+  if (!window.isSecureContext || !window.PublicKeyCredential) {
+    err.textContent = 'Passkeys need this page to be opened over HTTPS (GitHub Pages) or localhost, in a browser that supports them.';
+    return;
+  }
+  const btn = $('gate-submit');
+  btn.disabled = true;
+  btn.textContent = 'Waiting for passkey…';
+  try {
+    await unlockOrCreate();
+    $('nav').hidden = false;
+    showView('quiz');
+  } catch (ex) {
+    err.textContent = ex.message;
+  } finally {
+    btn.disabled = false;
+    updateGate();
+  }
+});
+
+document.querySelectorAll('.nav-btn[data-view]').forEach((b) =>
+  b.addEventListener('click', () => showView(b.dataset.view)));
+$('lock-btn').addEventListener('click', lock);
+
+updateGate();
+showView('gate');
