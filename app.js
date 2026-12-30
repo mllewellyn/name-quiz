@@ -413,11 +413,6 @@ function availability(roster, s) {
   return { types, mixable };
 }
 
-function yearRange(roster) {
-  const ys = roster.map((r) => r.year);
-  return [Math.min(...ys), Math.max(...ys)];
-}
-
 const NAME_PARTS = ['first', 'last'];
 
 // Parts of a card the player can see and mark: first name, last name, and each shown field.
@@ -472,7 +467,7 @@ function makeFake(roster, s, avail, used) {
     if (!rosterNames.has(k) && !used.has(k)) break;
   }
   const pronounSet = [...new Set([...roster.map((r) => r.pronouns).filter(Boolean), ...PRONOUN_POOL])];
-  const [minY, maxY] = yearRange(roster);
+  const rosterYears = [...new Set(roster.map((r) => r.year))];
   return {
     p: {
       first,
@@ -480,7 +475,7 @@ function makeFake(roster, s, avail, used) {
       // Only subteams present in the session's pool, so fakes stay inside the selected subteams.
       subteam: pick([...new Set(roster.map((r) => r.subteam))]),
       pronouns: pick(pronounSet),
-      year: minY - 1 + Math.floor(Math.random() * (maxY - minY + 3)),
+      year: pick(rosterYears),   // only grades the team actually has
     },
     fake: true,
     how: 'invented',
@@ -619,39 +614,35 @@ function explain(c) {
 }
 
 function cardHTML(c, i, s, checked) {
-  const parts = visibleParts(s);
   const marked = c.marked || [];
+  const flagged = c.flagged;
+  const interactive = !checked && flagged;   // wrong parts can be tapped
   const cls = ['student'];
-  if (c.flagged) cls.push('flagged');
+  if (flagged) cls.push('flagged');
   if (checked) cls.push(cardCorrect(c) ? 'right' : 'wrong');
 
-  const rows = FIELDS.filter((f) => s.fields[f.key] !== 'off')
-    .map((f) => `<div class="row"><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}</dd></div>`)
-    .join('');
-  const tag = !checked && c.flagged ? '<span class="tag">Marked fake</span>' : '';
+  const partAttrs = (k) => (interactive
+    ? `data-action="part" data-i="${i}" data-part="${k}" role="button" tabindex="0"` : '');
+  const markCls = (k) => (marked.includes(k) ? ' marked' : '');
 
-  let partsHTML = '';
-  if (!checked && c.flagged) {
-    const allOn = sameSet(marked, parts);
-    partsHTML = `<div class="parts">
-        <p class="hint">Which parts are fake?</p>
-        <div class="chips">${parts.map((k) => {
-          const on = marked.includes(k);
-          return `<button type="button" class="chip${on ? ' on' : ''}" data-action="part" data-i="${i}" data-part="${k}" aria-pressed="${on}">${esc(partLabel(k))}</button>`;
-        }).join('')}<button type="button" class="chip whole${allOn ? ' on' : ''}" data-action="whole" data-i="${i}" aria-pressed="${allOn}">Whole card</button></div>
-      </div>`;
-  }
+  const namePart = (k) => `<span class="part${markCls(k)}" ${partAttrs(k)}>${esc(c.p[k])}</span>`;
+  const rows = FIELDS.filter((f) => s.fields[f.key] !== 'off')
+    .map((f) => `<div class="row part${markCls(f.key)}" ${partAttrs(f.key)}><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}</dd></div>`)
+    .join('');
+  const flagBtn = `<button type="button" class="flag-btn${flagged ? ' on' : ''}" data-action="toggle" data-i="${i}" aria-pressed="${flagged}" ${checked ? 'disabled' : ''}>Fake</button>`;
+  const foot = interactive
+    ? `<div class="card-foot"><button type="button" class="link" data-action="whole" data-i="${i}">Whole card</button></div>`
+    : '';
 
   let verdict = '';
   if (checked) {
     const ok = cardCorrect(c);
     verdict = `<div class="verdict"><strong>${ok ? '✓ Correct' : '✗ Wrong'}</strong> · ${c.fake ? 'FAKE' : 'real'}. ${esc(explain(c))}</div>`;
   }
-  const face = `<button type="button" class="face" ${checked ? 'disabled' : `data-action="toggle" data-i="${i}"`} aria-pressed="${c.flagged}">
-      <div class="name">${esc(fullName(c.p))}</div>${tag}
-      <dl>${rows}</dl>
-    </button>`;
-  return `<div class="${cls.join(' ')}">${face}${partsHTML}${verdict}</div>`;
+  return `<div class="${cls.join(' ')}">
+      <div class="card-top"><div class="name">${namePart('first')} ${namePart('last')}</div>${flagBtn}</div>
+      <dl>${rows}</dl>${foot}${verdict}
+    </div>`;
 }
 
 function summaryHTML() {
@@ -705,7 +696,7 @@ function renderQuiz() {
   }
 
   const checked = activeRound.checked;
-  if (!checked) html += '<p class="hint">Tap any card that is a <strong>fake</strong>. Leave real ones untapped.</p>';
+  if (!checked) html += '<p class="hint">Mark each fake with <strong>Fake</strong>, then tap its wrong parts.</p>';
   html += `<div class="cards">${activeRound.cards.map((c, i) => cardHTML(c, i, s, checked)).join('')}</div>`;
 
   if (checked) {
@@ -731,6 +722,13 @@ function renderQuiz() {
 $('start-btn').addEventListener('click', () => {
   startSession();
   renderQuiz();
+});
+
+$('quiz-body').addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"][data-action]')) {
+    e.preventDefault();
+    e.target.click();
+  }
 });
 
 $('quiz-body').addEventListener('click', (e) => {

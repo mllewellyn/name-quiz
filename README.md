@@ -45,7 +45,7 @@ Name-only is just "Name" with no other fields shown and invented fakes on.
 
 ## Marking parts
 
-Each fake card has one or more wrong parts (first name, last name, subteam, pronouns, year). Tap a card to flag it as fake; a row of part chips then appears. Tap the wrong parts, or **Whole card** for an invented card. A card is only right when the marked parts exactly match the wrong ones. Partly-wrong cards are counted separately in the round result.
+Each fake card has one or more wrong parts (first name, last name, subteam, pronouns, year). Tap **Fake** on a card. Then tap the wrong fields directly (a name, or a row such as subteam or year). **Whole card** marks every field, for an invented card. A card is only right when the marked parts exactly match the wrong ones. Partly-wrong cards are counted separately in the round result.
 
 ## Options
 
@@ -57,6 +57,8 @@ All quiz options are settings rather than preset modes:
 - Which round types are allowed
 - Whether invented names are used as fakes
 - Whether a fake may change only the first or last name
+
+Invented fakes only use graduation years that are already on the roster, so grades the team doesn't have (such as 7th grade) never show up.
 
 Options are on the Quiz home screen. They contain no student data and are stored unencrypted in the browser (with a passkey) or not at all (guest mode). Changes apply to the next session.
 
