@@ -24,7 +24,15 @@ const ROUND_LABELS = {
   two_fake: 'Two fakes',
 };
 
-const PRONOUN_POOL = ['she/her', 'he/him', 'they/them'];
+// What can be faked. A changed first or last name makes a name not on the roster, and the
+// rest of the card is not unique, so that card counts as entirely fake. Detail fakes
+// (subteam, pronouns, year) leave the name real. A card's fakes come from one group only.
+const FAKE_KEYS = ['entire', 'first', 'last', 'subteam', 'pronouns', 'year'];
+const FAKE_LABELS = {
+  entire: 'entire card', first: 'first name', last: 'last name',
+  subteam: 'subteam', pronouns: 'pronouns', year: 'grad year',
+};
+
 
 // Generic invented names for fake cards. Not drawn from any student list.
 const FIRST_POOL = ['Avery', 'Jordan', 'Riley', 'Taylor', 'Morgan', 'Casey', 'Quinn', 'Reese', 'Harper', 'Rowan',
@@ -89,10 +97,9 @@ const fieldText = (key, v) => {
 
 const DEFAULT_SETTINGS = {
   rounds: 10,
-  fields: { subteam: 'on', pronouns: 'off', year: 'off' }, // 'off' | 'on' | 'mix'
+  shown: { subteam: true, pronouns: false, year: false },
+  fakes: { entire: true, first: false, last: false, subteam: false, pronouns: false, year: false },
   roundTypes: { two_real: true, one_fake: true, two_fake: true },
-  invented: true,
-  nameFakes: false,    // true: a fake may change the first or last name only
   subteamsAll: true,   // true: every subteam; false: only those in `subteams`
   subteams: [],
 };
@@ -101,15 +108,29 @@ function mergeSettings(raw) {
   const s = structuredClone(DEFAULT_SETTINGS);
   if (!raw || typeof raw !== 'object') return s;
   if (Number.isInteger(raw.rounds)) s.rounds = Math.min(100, Math.max(1, raw.rounds));
+  // Settings saved before the fake options were reworked use `fields`, `invented` and `nameFakes`.
+  const legacy = !raw.shown && !raw.fakes;
   for (const f of FIELDS) {
-    const v = raw.fields?.[f.key];
-    if (v === 'off' || v === 'on' || v === 'mix') s.fields[f.key] = v;
+    const k = f.key;
+    if (legacy) {
+      const v = raw.fields?.[k];
+      s.shown[k] = v === 'on' || v === 'mix';
+      s.fakes[k] = v === 'mix';
+    } else if (typeof raw.shown?.[k] === 'boolean') {
+      s.shown[k] = raw.shown[k];
+    }
   }
+  if (legacy) {
+    if (typeof raw.invented === 'boolean') s.fakes.entire = raw.invented;
+    if (typeof raw.nameFakes === 'boolean') s.fakes.first = s.fakes.last = raw.nameFakes;
+  } else {
+    for (const k of FAKE_KEYS) if (typeof raw.fakes?.[k] === 'boolean') s.fakes[k] = raw.fakes[k];
+  }
+  // A detail can only be faked when it is shown on the card.
+  for (const f of FIELDS) s.fakes[f.key] = s.fakes[f.key] && s.shown[f.key];
   for (const k of Object.keys(s.roundTypes)) {
     if (typeof raw.roundTypes?.[k] === 'boolean') s.roundTypes[k] = raw.roundTypes[k];
   }
-  if (typeof raw.invented === 'boolean') s.invented = raw.invented;
-  if (typeof raw.nameFakes === 'boolean') s.nameFakes = raw.nameFakes;
   if (typeof raw.subteamsAll === 'boolean') s.subteamsAll = raw.subteamsAll;
   if (Array.isArray(raw.subteams)) s.subteams = raw.subteams.filter((x) => typeof x === 'string');
   return s;
@@ -130,14 +151,14 @@ function saveSettings() {
 }
 
 function summarize(s) {
-  const shown = FIELDS.filter((f) => s.fields[f.key] !== 'off')
-    .map((f) => f.label.replace('Graduation year', 'grad year') + (s.fields[f.key] === 'mix' ? ' (mixed)' : ''));
+  const shown = FIELDS.filter((f) => s.shown[f.key])
+    .map((f) => f.label.replace('Graduation year', 'grad year'));
+  const fakeList = FAKE_KEYS.filter((k) => s.fakes[k]).map((k) => FAKE_LABELS[k]);
   const types = Object.keys(ROUND_LABELS).filter((k) => s.roundTypes[k]).map((k) => ROUND_LABELS[k]);
   return [
     shown.length ? `Name + ${shown.join(', ')}` : 'Name only',
     types.length ? types.join(' / ') : 'no round types',
-    s.invented ? 'invented fakes' : 'no invented fakes',
-    s.nameFakes ? 'partial names' : '',
+    fakeList.length ? `fakes: ${fakeList.join(', ')}` : 'no fakes',
     s.subteamsAll ? 'all subteams' : `subteams: ${s.subteams.join(', ') || 'none'}`,
     `${s.rounds} rounds`,
   ].filter(Boolean).join(' · ');
@@ -398,26 +419,36 @@ function sessionRoster(roster, s) {
 
 // Which round types and fake methods are possible with this roster and these settings.
 function availability(roster, s) {
-  if (!roster.length) return { types: [], mixable: [] };
-  const mixable = [
-    ...(s.nameFakes ? NAME_PARTS : []),
-    ...FIELDS
-      .filter((f) => s.fields[f.key] === 'mix' && new Set(roster.map((r) => r[f.key])).size >= 2)
-      .map((f) => f.key),
-  ];
-  const canFake = s.invented || mixable.length > 0;
+  if (!roster.length) return { types: [], nameKeys: [], fieldKeys: [] };
+  const nameKeys = nameFakeKeys(s);
+  const fieldKeys = fieldFakeKeys(roster, s);
+  const canFake = s.fakes.entire || nameKeys.length > 0 || fieldKeys.length > 0;
   const types = [];
   if (s.roundTypes.two_real && roster.length >= 2) types.push('two_real');
   if (s.roundTypes.one_fake && roster.length >= 1 && canFake) types.push('one_fake');
   if (s.roundTypes.two_fake && canFake) types.push('two_fake');
-  return { types, mixable };
+  return { types, nameKeys, fieldKeys };
+}
+
+// Name parts a fake can change. Each fake changes only one of them, never both.
+function nameFakeKeys(s) {
+  return NAME_PARTS.filter((k) => s.fakes[k]);
+}
+
+// Every value a field takes on the roster, blanks included. Fake details are drawn from these.
+const realValues = (roster, k) => [...new Set(roster.map((r) => r[k]))];
+
+// Detail fields (subteam, pronouns, year) that can be faked: shown, ticked, and varied in the roster.
+function fieldFakeKeys(roster, s) {
+  return FIELDS.map((f) => f.key)
+    .filter((k) => s.shown[k] && s.fakes[k] && realValues(roster, k).length >= 2);
 }
 
 const NAME_PARTS = ['first', 'last'];
 
 // Parts of a card the player can see and mark: first name, last name, and each shown field.
 function visibleParts(s) {
-  return [...NAME_PARTS, ...FIELDS.filter((f) => s.fields[f.key] !== 'off').map((f) => f.key)];
+  return [...NAME_PARTS, ...FIELDS.filter((f) => s.shown[f.key]).map((f) => f.key)];
 }
 
 function partLabel(key) {
@@ -432,29 +463,34 @@ function partText(key, p) {
 
 // Returns a fake card: { p, fake: true, how, bad: [wrong parts], real: { part: real value } }, or null.
 function makeFake(roster, s, avail, used) {
-  const useMix = avail.mixable.length > 0 && (!s.invented || Math.random() < 0.5);
+  const canMix = avail.nameKeys.length > 0 || avail.fieldKeys.length > 0;
+  const useMix = canMix && (!s.fakes.entire || Math.random() < 0.5);
   if (useMix) {
     const rosterNames = new Set(roster.map(nameKey));
     for (const src of shuffle(roster.filter((r) => !used.has(nameKey(r))))) {
-      const feasible = avail.mixable.filter((k) => NAME_PARTS.includes(k) || roster.some((o) => o[k] !== src[k]));
-      if (!feasible.length) continue;
-      const count = Math.min(feasible.length, Math.random() < 0.5 ? 1 : 2);
-      const bad = shuffle(feasible).slice(0, count);
+      // One group per card: the name or the details.
+      const groups = [];
+      if (avail.nameKeys.length) groups.push('name');
+      if (avail.fieldKeys.length) groups.push('details');
       const p = { ...src };
       const real = {};
+      if (pick(groups) === 'name') {
+        // The changed name is not on the roster, so the whole card counts as fake.
+        const k = pick(avail.nameKeys);
+        p[k] = pick((k === 'first' ? FIRST_POOL : LAST_POOL).filter((v) => v !== src[k]));
+        if (rosterNames.has(nameKey(p)) || used.has(nameKey(p))) continue;
+        return { p, fake: true, how: 'invented', bad: visibleParts(s), real: {} };
+      }
+      // One or more details, all from the detail group.
+      const count = 1 + Math.floor(Math.random() * avail.fieldKeys.length);
+      const bad = shuffle(avail.fieldKeys).slice(0, count);
       for (const k of bad) {
         real[k] = src[k];
-        if (NAME_PARTS.includes(k)) {
-          p[k] = pick((k === 'first' ? FIRST_POOL : LAST_POOL).filter((v) => v !== src[k]));
-        } else {
-          p[k] = pick(roster.filter((o) => o[k] !== src[k]).map((o) => o[k]));
-        }
+        p[k] = pick(realValues(roster, k).filter((v) => v !== src[k]));
       }
-      // A changed name must not be a real student's name.
-      if (bad.some((k) => NAME_PARTS.includes(k)) && (rosterNames.has(nameKey(p)) || used.has(nameKey(p)))) continue;
       return { p, fake: true, how: 'mixed', bad, real };
     }
-    if (!s.invented) return null;
+    if (!s.fakes.entire) return null;
   }
 
   const rosterNames = new Set(roster.map(nameKey));
@@ -466,22 +502,35 @@ function makeFake(roster, s, avail, used) {
     const k = `${first}|${last}`.toLowerCase();
     if (!rosterNames.has(k) && !used.has(k)) break;
   }
-  const pronounSet = [...new Set([...roster.map((r) => r.pronouns).filter(Boolean), ...PRONOUN_POOL])];
-  const rosterYears = [...new Set(roster.map((r) => r.year))];
   return {
     p: {
       first,
       last,
       // Only subteams present in the session's pool, so fakes stay inside the selected subteams.
-      subteam: pick([...new Set(roster.map((r) => r.subteam))]),
-      pronouns: pick(pronounSet),
-      year: pick(rosterYears),   // only grades the team actually has
+      subteam: pick(realValues(roster, 'subteam')),
+      pronouns: pick(realValues(roster, 'pronouns')),
+      year: pick(realValues(roster, 'year')),
     },
     fake: true,
     how: 'invented',
     bad: visibleParts(s),   // the whole card is fake
     real: {},
   };
+}
+
+// Real students not yet shown this session. A real card is drawn from here, so nobody
+// comes back until everyone in the session has been shown once.
+let realDeck = [];
+
+// The next real student to show, skipping anyone already in this round. Starts a new pass
+// through the roster when everyone has been shown. Nothing is removed until the round is built.
+function pickReal(roster, used) {
+  let cand = realDeck.filter((r) => !used.has(nameKey(r)));
+  if (!cand.length) {
+    realDeck = shuffle(roster);
+    cand = realDeck.filter((r) => !used.has(nameKey(r)));
+  }
+  return cand[0] || null;
 }
 
 function buildRound(roster, s, avail) {
@@ -493,12 +542,14 @@ function buildRound(roster, s, avail) {
         : ['fake', 'fake'];
     const used = new Set();
     const cards = [];
+    const chosen = [];
     let ok = true;
 
     for (const kind of kinds.filter((k) => k === 'real')) {
-      const st = shuffle(roster).find((r) => !used.has(nameKey(r)));
+      const st = pickReal(roster, used);
       if (!st) { ok = false; break; }
       used.add(nameKey(st));
+      chosen.push(st);
       cards.push({ p: { ...st }, fake: false, how: null });
     }
     if (!ok) continue;
@@ -511,6 +562,7 @@ function buildRound(roster, s, avail) {
     }
     if (!ok) continue;
 
+    realDeck = realDeck.filter((r) => !chosen.includes(r));
     return {
       type,
       checked: false,
@@ -567,6 +619,7 @@ function startSession() {
     rounds: [],
     finished: false,
   };
+  realDeck = shuffle(sessionRoster(vault.roster, session.settings));
   nextRound();
 }
 
@@ -626,9 +679,13 @@ function cardHTML(c, i, s, checked) {
     ? `data-action="part" data-i="${i}" data-part="${k}" role="button" tabindex="0"` : '');
   const markCls = (k) => (marked.includes(k) ? ' marked' : '');
 
-  const namePart = (k) => `<span class="part${markCls(k)}" ${partAttrs(k)}>${esc(c.p[k])}</span>`;
-  const rows = FIELDS.filter((f) => s.fields[f.key] !== 'off')
-    .map((f) => `<div class="row part${markCls(f.key)}" ${partAttrs(f.key)}><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}</dd></div>`)
+  // After checking, a wrong part the player missed shows the real value next to it.
+  const answer = (k) => (checked && c.fake && c.bad.includes(k) && !marked.includes(k)
+    ? ` <span class="answer">real: ${esc(partText(k, c.real))}</span>` : '');
+
+  const namePart = (k) => `<span class="part${markCls(k)}" ${partAttrs(k)}>${esc(c.p[k])}${answer(k)}</span>`;
+  const rows = FIELDS.filter((f) => s.shown[f.key])
+    .map((f) => `<div class="row part${markCls(f.key)}" ${partAttrs(f.key)}><dt>${esc(f.label)}</dt><dd>${esc(fieldText(f.key, c.p[f.key]))}${answer(f.key)}</dd></div>`)
     .join('');
   const foot = interactive
     ? `<div class="card-foot"><button type="button" class="link" data-action="whole" data-i="${i}">${flagged ? 'Clear' : 'Whole card'}</button></div>`
@@ -664,6 +721,8 @@ function summaryHTML() {
 function renderQuiz() {
   const body = $('quiz-body');
   const home = $('quiz-home');
+  const loaded = vault ? vault.roster.length : 0;
+  $('quiz-count').textContent = loaded ? `${loaded} student${loaded === 1 ? '' : 's'} loaded.` : 'No students loaded.';
   if (!vault || !vault.roster.length) {
     home.hidden = false;
     renderSettings();
@@ -788,6 +847,7 @@ $('roster-save').addEventListener('click', async () => {
   rep.innerHTML = `Saved ${students.length} students` + (exactDupes ? ` (${exactDupes} identical row${exactDupes === 1 ? '' : 's'} ignored)` : '') + '.' +
     (problems.length ? `<ul>${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
   renderRoster();
+  showView('quiz');
 });
 
 $('roster-delete').addEventListener('click', async () => {
@@ -870,27 +930,30 @@ function renderSubteams() {
 
 function renderSettings() {
   $('set-rounds').value = settings.rounds;
-  for (const f of FIELDS) $(`set-f-${f.key}`).value = settings.fields[f.key];
+  for (const f of FIELDS) $(`set-show-${f.key}`).checked = settings.shown[f.key];
+  for (const k of FAKE_KEYS) $(`set-fake-${k}`).checked = settings.fakes[k];
   for (const k of Object.keys(ROUND_LABELS)) $(`set-rt-${k}`).checked = settings.roundTypes[k];
-  $('set-invented').checked = settings.invented;
-  $('set-namefakes').checked = settings.nameFakes;
   renderSubteams();
   renderAvailable();
 }
 
 $('settings-form').addEventListener('submit', (e) => e.preventDefault());
 
-$('settings-form').addEventListener('change', () => {
+$('settings-form').addEventListener('change', (e) => {
   const raw = {
     rounds: Number($('set-rounds').value),
-    fields: {},
+    shown: {},
+    fakes: {},
     roundTypes: {},
-    invented: $('set-invented').checked,
-    nameFakes: $('set-namefakes').checked,
     subteamsAll: $('set-sub-all').checked,
     subteams: [...document.querySelectorAll('.sub-cb')].filter((c) => c.checked).map((c) => c.value),
   };
-  for (const f of FIELDS) raw.fields[f.key] = $(`set-f-${f.key}`).value;
+  for (const f of FIELDS) raw.shown[f.key] = $(`set-show-${f.key}`).checked;
+  for (const k of FAKE_KEYS) raw.fakes[k] = $(`set-fake-${k}`).checked;
+  // Ticking a detail's fake box also shows that detail on the card.
+  for (const f of FIELDS) {
+    if (e.target.id === `set-fake-${f.key}` && e.target.checked) raw.shown[f.key] = true;
+  }
   for (const k of Object.keys(ROUND_LABELS)) raw.roundTypes[k] = $(`set-rt-${k}`).checked;
   settings = mergeSettings(raw);
   saveSettings();

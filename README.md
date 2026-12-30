@@ -39,9 +39,12 @@ Tap each card you think is **fake**, then **Check**. You must catch every fake a
 A **fake** is any card whose details don't match the roster exactly:
 
 - **Invented**: a made-up name that isn't on the roster.
-- **Mixed-up**: a real name where one of the fields (subteam, pronouns, or graduation year) has been swapped for another student's value. Mixed-up fields are set per field under Options on the Quiz home screen with "Shown, sometimes mixed up".
+- **Mixed-up**: a real name with one or more details (subteam, pronouns, graduation year) swapped for another student's value.
+- **Name fake**: the first or last name is changed. The new name is not on the roster, and the rest of the card is not unique, so the whole card counts as fake.
 
-Name-only is just "Name" with no other fields shown and invented fakes on.
+Fakes are chosen under "Can be faked" on the Quiz home screen. A card's fakes come from one group only: a name fake (first or last name, which makes the whole card fake) or detail fakes (subteam, pronouns, year). A card can have several detail fakes. A name fake changes only one name, so first and last are never both changed on one card.
+
+Name-only is just "Name" with no other fields shown and the entire-card fake on.
 
 ## Marking parts
 
@@ -52,11 +55,10 @@ Each fake card has one or more wrong parts (first name, last name, subteam, pron
 All quiz options are settings rather than preset modes:
 
 - Rounds per session
-- For each of subteam, pronouns and graduation year: hidden, shown, or shown and sometimes mixed up
+- Which of subteam, pronouns and graduation year are shown on each card
 - Subteams in the session: all of them, or only the ticked ones ("All" greys out the individual boxes)
 - Which round types are allowed
-- Whether invented names are used as fakes
-- Whether a fake may change only the first or last name
+- What can be faked: entire card, first name, last name, subteam, pronouns, graduation year (ticking a detail also shows it)
 
 Invented fakes only use graduation years that are already on the roster, so grades the team doesn't have (such as 7th grade) never show up.
 

@@ -44,6 +44,7 @@
       <div class="card">
         <h2>Start a session</h2>
         <p class="hint">Tap the card(s) you think are <strong>fake</strong>, then check. Leave real ones untapped.</p>
+        <p class="hint" id="quiz-count"></p>
         <div class="actions"><button class="primary" id="start-btn">Start session</button></div>
       </div>
       <div class="card">
@@ -65,28 +66,10 @@
 
         <fieldset>
           <legend>Show on each card</legend>
-          <p class="hint">Name is always shown. For each field, choose hidden, shown, or shown and sometimes mixed up on fake cards (a real name with this field swapped for another student's value).</p>
-          <label class="field inline">Subteam
-            <select id="set-f-subteam">
-              <option value="off">Hidden</option>
-              <option value="on">Shown</option>
-              <option value="mix">Shown, sometimes mixed up</option>
-            </select>
-          </label>
-          <label class="field inline">Pronouns
-            <select id="set-f-pronouns">
-              <option value="off">Hidden</option>
-              <option value="on">Shown</option>
-              <option value="mix">Shown, sometimes mixed up</option>
-            </select>
-          </label>
-          <label class="field inline">Graduation year
-            <select id="set-f-year">
-              <option value="off">Hidden</option>
-              <option value="on">Shown</option>
-              <option value="mix">Shown, sometimes mixed up</option>
-            </select>
-          </label>
+          <p class="hint">The name is always shown.</p>
+          <label class="check"><input type="checkbox" id="set-show-subteam"> Subteam</label>
+          <label class="check"><input type="checkbox" id="set-show-pronouns"> Pronouns</label>
+          <label class="check"><input type="checkbox" id="set-show-year"> Graduation year</label>
         </fieldset>
 
         <fieldset>
@@ -97,10 +80,14 @@
         </fieldset>
 
         <fieldset>
-          <legend>Fakes</legend>
-          <label class="check"><input type="checkbox" id="set-invented"> Invented names (not on the roster)</label>
-          <label class="check"><input type="checkbox" id="set-namefakes"> Name can be partly fake (first or last name)</label>
-          <p class="hint">A fake card has one or more wrong parts: an invented card (whole card wrong), or a real card with some parts changed. Fields set to "sometimes mixed up" can be changed, and so can names when the option above is ticked. Players flag the card and mark exactly which parts are wrong.</p>
+          <legend>Can be faked</legend>
+          <label class="check"><input type="checkbox" id="set-fake-entire"> Entire card (invented name not on the roster)</label>
+          <label class="check"><input type="checkbox" id="set-fake-first"> First name</label>
+          <label class="check"><input type="checkbox" id="set-fake-last"> Last name</label>
+          <label class="check"><input type="checkbox" id="set-fake-subteam"> Subteam</label>
+          <label class="check"><input type="checkbox" id="set-fake-pronouns"> Pronouns</label>
+          <label class="check"><input type="checkbox" id="set-fake-year"> Graduation year</label>
+          <p class="hint"><strong>Fakes from one group per card.</strong> A changed first or last name makes a name not on the roster, so that whole card counts as fake. Detail fakes (subteam, pronouns, year) change only those details and leave the name real. A card can have several detail fakes, but never mixes them with a name fake. Ticking a detail also shows it on the card.</p>
         </fieldset>
 
         <p class="hint" id="set-available"></p>
